@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BW - حسابي</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="frame">
+    <div class="bar"><h1>حسابي</h1><a href="index.html">الرئيسية</a></div>
+    <div id="guest" class="card" hidden>
+      <input id="username" placeholder="اسم المستخدم (إنجليزي)" maxlength="16" autocapitalize="none" autocomplete="username" />
+      <input id="password" type="password" placeholder="كلمة السر (6 على الأقل)" autocomplete="current-password" />
+      <button id="loginBtn">تسجيل الدخول</button><br /><br />
+      <button id="signupBtn" class="ghost">حساب جديد</button>
+      <div id="error" class="muted"></div>
+    </div>
+    <div id="mine" hidden>
+      <div class="card">
+        <label id="photo" title="غيّر الصورة"></label>
+        <div class="muted">اضغط الصورة لتغييرها</div>
+        <input id="file" type="file" accept="image/*" hidden />
+        <div class="muted" id="handle" dir="ltr"></div>
+        <input id="name" maxlength="20" />
+        <button id="saveName" class="ghost">حفظ الاسم</button>
+      </div><br />
+      <div class="card"><div class="big" id="level"></div><div class="muted" id="xp"></div><div id="stats"></div></div><br />
+      <div class="card">
+        <h3>الأصدقاء</h3>
+        <input id="friendName" placeholder="اسم مستخدم صديقك" autocapitalize="none" />
+        <button id="addFriend">إرسال طلب</button><br /><br />
+        <div id="requests"></div>
+        <div id="friends"></div>
+      </div><br />
+      <button id="logout" class="ghost">تسجيل الخروج</button>
+    </div>
+  </div>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-database-compat.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script>
+    let me;
+    const next = new URLSearchParams(location.search).get("next") || "";
+
+    async function enter(action) {
+      const username = $("username").value.trim().toLowerCase();
+      const password = $("password").value;
+      if (!/^[a-z0-9_]{3,16}$/.test(username) || password.length < 6) {
+        $("error").textContent = "اسم المستخدم 3 أحرف إنجليزية أو أرقام على الأقل، وكلمة السر 6.";
+        return;
+      }
+      try {
+        await auth[action](username, password);
+      } catch (e) {
+        $("error").textContent = action === "signup" ? "ما انشأ الحساب، يمكن الاسم مأخوذ." : "الاسم أو كلمة السر غلط.";
+        return;
+      }
+      // نرجع فقط لصفحة الغرفة داخل اللعبة
+      if (next.startsWith("room.html")) location.replace(next);
+      else location.reload();
+    }
+    $("loginBtn").onclick = () => enter("login");
+    $("signupBtn").onclick = () => enter("signup");
+    $("logout").onclick = async () => { await auth.logout(); location.reload(); };
+
+    function showProfile(p) {
+      if (!p) return;
+      $("photo").replaceChildren(avatar(p, 90));
+      $("handle").textContent = "@" + p.username;
+      if (document.activeElement !== $("name")) $("name").value = p.name;
+      $("level").textContent = "لفل " + levelOf(p.xp);
+      $("xp").textContent = ((p.xp || 0) % 10) + " / 10 للفل الجاي";
+      const s = p.stats || {};
+      $("stats").replaceChildren(...[
+        ["صدت الإمبوستر", s.caught],
+        ["ما صدت الإمبوستر", s.missed],
+        ["خسرت كإمبوستر", s.impLost],
+        ["فلت كإمبوستر", s.impWon]
+      ].map(([label, n]) => {
+        const row = el("div", "row");
+        row.append(el("span", "grow", label), el("b", "", n || 0));
+        return row;
+      }));
+    }
+
+    $("photo").onclick = () => $("file").click();
+    $("file").onchange = () => {
+      const file = $("file").files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        // نقص الصورة مربعة ونصغرها عشان تكون خفيفة
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = 128;
+        const side = Math.min(img.width, img.height);
+        canvas.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+        db.update({ ["users/" + me.uid + "/photo"]: canvas.toDataURL("image/jpeg", 0.75) });
+        URL.revokeObjectURL(img.src);
+      };
+      img.onerror = () => toast("ما قدرنا نقرأ الصورة");
+      img.src = URL.createObjectURL(file);
+    };
+    $("saveName").onclick = async () => {
+      const name = $("name").value.trim();
+      if (!name) return;
+      await db.update({ ["users/" + me.uid + "/name"]: name });
+      toast("انحفظ الاسم");
+    };
+
+    $("addFriend").onclick = async () => {
+      const username = $("friendName").value.trim().toLowerCase();
+      if (!/^[a-z0-9_]{3,16}$/.test(username)) return toast("اكتب اسم مستخدم صحيح");
+      const uid = await db.get("usernames/" + username);
+      if (!uid) return toast("ما لقينا هذا الاسم");
+      if (uid === me.uid) return toast("هذا أنت 😄");
+      await db.update({ [`requests/${uid}/${me.uid}`]: true });
+      $("friendName").value = "";
+      toast("انرسل الطلب");
+    };
+
+    async function personRow(uid, buttons) {
+      const p = (await db.get("users/" + uid)) || { name: "حساب محذوف" };
+      const row = el("div", "row");
+      row.append(avatar(p, 36), el("span", "grow", `${p.name} · لفل ${levelOf(p.xp)}`));
+      buttons(p).forEach(([text, action]) => {
+        const b = el("button", "small ghost", text);
+        b.onclick = action;
+        row.append(b);
+      });
+      return row;
+    }
+
+    function watchFriends() {
+      db.watch("requests/" + me.uid, async (list) => {
+        const rows = await Promise.all(Object.keys(list || {}).map((uid) => personRow(uid, () => [
+          ["قبول", () => db.update({
+            [`friends/${me.uid}/${uid}`]: true,
+            [`friends/${uid}/${me.uid}`]: true,
+            [`requests/${me.uid}/${uid}`]: null
+          })],
+          ["رفض", () => db.update({ [`requests/${me.uid}/${uid}`]: null })]
+        ])));
+        $("requests").replaceChildren(...(rows.length ? [el("div", "muted", "طلبات جديدة"), ...rows] : []));
+      });
+      db.watch("friends/" + me.uid, async (list) => {
+        const rows = await Promise.all(Object.keys(list || {}).map((uid) => personRow(uid, (p) => [
+          ...(p.room ? [["ادخل غرفته", () => (location.href = "room.html?code=" + encodeURIComponent(p.room))]] : []),
+          ["حذف", () => confirm("تحذف الصديق؟") && db.update({ [`friends/${me.uid}/${uid}`]: null, [`friends/${uid}/${me.uid}`]: null })]
+        ])));
+        $("friends").replaceChildren(...(rows.length ? rows : [el("div", "muted", "ما عندك أصدقاء للحين")]));
+      });
+    }
+
+    loadUser().then((user) => {
+      me = user;
+      $("guest").hidden = !!me;
+      $("mine").hidden = !me;
+      if (!me) return;
+      db.watch("users/" + me.uid, showProfile);
+      watchFriends();
+    });
+  </script>
+</body>
+</html>
