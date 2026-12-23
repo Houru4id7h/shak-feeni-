@@ -1,7 +1,140 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BW - الغرفة</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="frame">
+    <div class="bar">
+      <button id="exit" class="small ghost">🚪 خروج</button>
+      <h1 id="title">الغرفة</h1>
+      <b id="code" dir="ltr"></b>
+    </div>
+    <div id="spectators" class="people"></div>
+    <div id="players" class="people"></div>
+    <div id="stage" hidden class="card">
+      <div id="timer" class="big" dir="ltr"></div>
+      <div id="topic"></div>
+      <button id="revealBtn" class="ghost">👁 اعرض دوري</button>
+      <div id="role" hidden></div>
+      <div id="status" class="muted"></div>
+      <div id="cards" class="cards"></div>
+      <div id="board"></div>
+    </div>
+    <button id="hostBtn" hidden></button>
+    <div id="chat" class="chat"></div>
+    <div id="mentions" class="people"></div>
+    <div id="replyBar" class="row" hidden><span id="replyText" class="grow quote"></span><button id="cancelReply" class="small ghost">✕</button></div>
+    <form id="send" style="display:flex;gap:6px">
+      <input id="text" maxlength="300" placeholder="اكتب رسالة... @ للمنشن" autocomplete="off" style="margin:0" />
+      <button class="small">إرسال</button>
+    </form>
+  </div>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/13.5.1/firebase-database-compat.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+  <script src="topics.js"></script>
+  <script src="challenges.js"></script>
+  <script>
+    const ROUNDS = 3;              // عدد الجولات
+    const TALK_MS = 5 * 60 * 1000; // وقت النقاش: 5 دقايق
+
+    const IMPOSTER_KNOWS = true;   // خلها false إذا ما تبي الإمبوستر يعرف السالفة
+
+    const params = new URLSearchParams(location.search);
+    let me, code, room, path, stop, replyTo = null;
+    const shown = new Set();
+    const recorded = new Set();
+
+    const members = () => Object.entries((room && room.members) || {});
+    const isOwner = () => room.owner === me.uid;
+    const amSpectator = () => room.members[me.uid].role === "spectator";
+
+    async function start() {
+      me = await requireUser();
+      if (params.get("host") === "1") {
+        do code = "BW-" + Math.floor(1000 + Math.random() * 9000);
+        while (await db.get("rooms/" + code));
+        await db.update({ [`rooms/${code}/owner`]: me.uid });
+        history.replaceState(null, "", "room.html?code=" + code);
+      } else code = (params.get("code") || "").trim().toUpperCase();
+
+      const found = /^[A-Z0-9-]+$/.test(code) ? await db.get("rooms/" + code) : null;
+      if (!found) return leavePage("ما لقينا غرفة بهذا الرمز");
+
+      path = "rooms/" + code;
+      // إذا اللعبة بدأت وأنت مو منها، تدخل مشاهد فقط
+      const late = found.game && !found.game.ids.includes(me.uid);
+      const p = me.profile;
+      await db.update({
+        [`${path}/members/${me.uid}`]: { name: p.name, photo: p.photo || "", level: levelOf(p.xp), role: late ? "spectator" : "player" },
+        [`users/${me.uid}/room`]: code
+      });
+      $("code").textContent = code;
+      stop = db.watch(path, render);
+      setInterval(tick, 500);
+    }
+
+    function leavePage(message) {
+      alert(message);
+      location.replace("index.html");
+    }
+
+    $("exit").onclick = async () => {
+      if (!room) return location.replace("index.html");
+      if (!confirm("تطلع من الغرفة؟")) return;
+      stop();
+      const others = members().filter(([uid]) => uid !== me.uid);
+      const changes = { [`users/${me.uid}/room`]: null };
+      if (!others.length) changes[path] = null;
+      else {
+        changes[`${path}/members/${me.uid}`] = null;
+        if (isOwner()) {
+          const heir = others.find(([, m]) => m.role === "player") || others[0];
+          changes[`${path}/owner`] = heir[0];
+        }
+      }
+      await db.update(changes);
+      location.replace("index.html");
+    };
+
+    function chip(uid, m) {
+      const node = el("div", "chip");
+      const score = (room.scores || {})[uid];
+      node.append(avatar(m, 26), el("span", "", `${m.name} · لفل ${m.level}${uid === room.owner ? " 👑" : ""}${score ? " · " + score : ""}`));
+      return node;
+    }
+
+    function render(data) {
+      if (!data || !data.members || !data.members[me.uid]) {
+        stop && stop();
+        return leavePage("انسكرت الغرفة");
+      }
+      const oldRound = room && room.game && room.gameId + room.game.round;
+      room = data;
+      const { game } = room;
+      if (!game || oldRound !== room.gameId + game.round) $("role").hidden = true;
+
+      const watchers = members().filter(([, m]) => m.role === "spectator");
+      $("spectators").replaceChildren(...(watchers.length ? [el("span", "muted", "👀 المشاهدين:"), ...watchers.map(([u, m]) => chip(u, m))] : []));
+      $("players").replaceChildren(...members().filter(([, m]) => m.role === "player").map(([u, m]) => chip(u, m)));
+
+      renderStage();
+      renderChat();
+      $("text").disabled = amSpectator();
+      $("text").placeholder = amSpectator() ? "المشاهد يقرأ بس" : "اكتب رسالة... @ للمنشن";
+    }
+
     function renderStage() {
       const { game } = room;
       const host = $("hostBtn");
       host.hidden = !isOwner();
+      host.disabled = false;
       $("stage").hidden = !game;
       $("cards").replaceChildren();
       $("board").replaceChildren();
@@ -14,7 +147,6 @@
         return;
       }
 
-      host.disabled = false;
       const votes = room.votes || {};
       const playing = game.ids.includes(me.uid);
       const who = (uid) => game.names[uid];
@@ -59,43 +191,159 @@
       }
     }
 
-    async function startRound(round) {
+    function startRound(round) {
       const list = members().filter(([, m]) => m.role === "player");
       if (list.length < 3) return toast("تحتاجون 3 لاعبين على الأقل");
-
-      const topics = Array.isArray(window.TOPICS) && window.TOPICS.length ? window.TOPICS : ["سوالف طفولة", "أغرب موقف", "أفضل أكلة"];
-      const challenges = Array.isArray(window.IMPOSTER_CHALLENGES) && window.IMPOSTER_CHALLENGES.length
-        ? window.IMPOSTER_CHALLENGES
-        : ["اكتب رقم 1 خمس مرات بدون لفت النظر"];
-
       const ids = list.map(([uid]) => uid);
       const names = Object.fromEntries(list.map(([uid, m]) => [uid, { name: m.name, photo: m.photo }]));
       const changes = {
         [`${path}/votes`]: null,
-        [`${path}/game`]: {
-          round,
-          phase: "talk",
-          endsAt: now() + TALK_MS,
-          ids,
-          names,
-          imposter: pick(ids),
-          topic: pick(topics),
-          challenge: pick(challenges)
-        }
+        [`${path}/game`]: { round, phase: "talk", endsAt: now() + TALK_MS, ids, names, imposter: pick(ids), topic: pick(TOPICS), challenge: pick(IMPOSTER_CHALLENGES) }
       };
       if (round === 1) {
         changes[`${path}/gameId`] = "g" + Date.now().toString(36);
         changes[`${path}/scores`] = null;
       }
+      db.update(changes);
+    }
 
-      const host = $("hostBtn");
-      host.disabled = true;
-      try {
-        await db.update(changes);
-      } catch (err) {
-        console.error(err);
-        toast("فشل بدء الجولة: " + (err && err.message ? err.message : "تحقق من الصلاحيات"));
-      } finally {
-        host.disabled = false;
+    // النقاط: كل من صوّت صح +1، والإمبوستر +1 عن كل لاعب ما صوّت عليه
+    function finish() {
+      const { game } = room;
+      if (game.phase !== "vote") return;
+      const votes = room.votes || {};
+      const scores = { ...(room.scores || {}) };
+      const tally = {};
+      Object.values(votes).forEach((uid) => (tally[uid] = (tally[uid] || 0) + 1));
+      const mine = tally[game.imposter] || 0;
+      const caught = mine > 0 && Object.entries(tally).every(([uid, n]) => uid === game.imposter || n < mine);
+      game.ids.filter((uid) => uid !== game.imposter).forEach((uid) => {
+        const winner = votes[uid] === game.imposter ? uid : game.imposter;
+        scores[winner] = (scores[winner] || 0) + 1;
+      });
+      db.update({ [`${path}/scores`]: scores, [`${path}/game/phase`]: "result", [`${path}/game/caught`]: caught });
+    }
+
+    // كل لاعب يسجل إحصائياته بنفسه مرة وحدة لكل جولة
+    async function record() {
+      const { game, gameId } = room;
+      const key = gameId + "_" + game.round;
+      if (!game.ids.includes(me.uid) || recorded.has(key)) return;
+      recorded.add(key);
+      if (await db.get(`users/${me.uid}/done/${key}`)) return;
+      const votes = room.votes || {};
+      const imposter = game.imposter === me.uid;
+      const right = votes[me.uid] === game.imposter;
+      const stat = imposter ? (game.caught ? "impLost" : "impWon") : right ? "caught" : "missed";
+      const points = imposter ? game.ids.filter((u) => u !== me.uid && votes[u] !== me.uid).length : right ? 1 : 0;
+      const p = (await db.get("users/" + me.uid)) || {};
+      await db.update({
+        [`users/${me.uid}/xp`]: (p.xp || 0) + 1 + points,
+        [`users/${me.uid}/stats/${stat}`]: ((p.stats || {})[stat] || 0) + 1,
+        [`users/${me.uid}/done/${key}`]: true
+      });
+    }
+
+    $("hostBtn").onclick = () => {
+      const { game } = room;
+      if (!game) startRound(1);
+      else if (game.phase === "talk") db.update({ [`${path}/game/phase`]: "vote" });
+      else if (game.phase === "vote") finish();
+      else if (game.round < ROUNDS) startRound(game.round + 1);
+      else {
+        const changes = { [`${path}/game`]: null, [`${path}/votes`]: null, [`${path}/scores`]: null };
+        members().forEach(([uid]) => (changes[`${path}/members/${uid}/role`] = "player"));
+        db.update(changes);
+      }
+    };
+    $("revealBtn").onclick = () => ($("role").hidden = !$("role").hidden);
+
+    function tick() {
+      const game = room && room.game;
+      if (!game || game.phase !== "talk") return;
+      const left = Math.max(0, Math.ceil((game.endsAt - now()) / 1000));
+      $("timer").textContent = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+      if (!left && game.ids.includes(me.uid)) db.update({ [`${path}/game/phase`]: "vote" });
+    }
+
+    /* ===== الشات: رد ومنشن ===== */
+    function withMentions(text) {
+      const box = el("div");
+      const names = members().map(([, m]) => "@" + m.name).sort((a, b) => b.length - a.length);
+      let plain = "";
+      for (let i = 0; i < text.length; ) {
+        const hit = names.find((n) => text.startsWith(n, i));
+        if (hit) {
+          box.append(plain, el("span", "mention", hit));
+          plain = "";
+          i += hit.length;
+        } else plain += text[i++];
+      }
+      box.append(plain);
+      return box;
+    }
+
+    function renderChat() {
+      const chat = $("chat");
+      const list = Object.entries(room.chat || {}).sort((a, b) => a[0].localeCompare(b[0]));
+      for (const [id, msg] of list) {
+        if (shown.has(id)) continue;
+        shown.add(id);
+        const atBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+        const mentioned = (msg.mentions || []).includes(me.uid);
+        const row = el("div", "msg" + (mentioned ? " me-mentioned" : ""));
+        const body = el("div", "grow");
+        if (msg.reply) body.append(el("div", "quote", `↪ ${msg.reply.name}: ${msg.reply.text}`));
+        body.append(el("div", "who", msg.name), withMentions(msg.text));
+        const reply = el("button", "small ghost", "↩");
+        reply.onclick = () => {
+          replyTo = { uid: msg.uid, name: msg.name, text: msg.text.slice(0, 60) };
+          $("replyText").textContent = `رد على ${msg.name}: ${replyTo.text}`;
+          $("replyBar").hidden = false;
+          $("text").focus();
+        };
+        row.append(avatar((room.members || {})[msg.uid] || { name: msg.name }, 32), body, reply);
+        chat.append(row);
+        if (atBottom || msg.uid === me.uid) chat.scrollTop = chat.scrollHeight;
+        if (mentioned && now() - msg.at < 10000 && navigator.vibrate) navigator.vibrate(150);
       }
     }
+
+    function cancelReply() {
+      replyTo = null;
+      $("replyBar").hidden = true;
+    }
+    $("cancelReply").onclick = cancelReply;
+
+    // اقتراح الأسماء بعد كتابة @
+    $("text").oninput = () => {
+      const match = $("text").value.match(/@([^@\s]*)$/);
+      const found = match ? members().filter(([uid, m]) => uid !== me.uid && m.name.startsWith(match[1])) : [];
+      $("mentions").replaceChildren(...found.map(([, m]) => {
+        const b = el("button", "small ghost", "@" + m.name);
+        b.onclick = () => {
+          $("text").value = $("text").value.slice(0, match.index) + "@" + m.name + " ";
+          $("mentions").replaceChildren();
+          $("text").focus();
+        };
+        return b;
+      }));
+    };
+
+    $("send").onsubmit = (e) => {
+      e.preventDefault();
+      const text = $("text").value.trim();
+      if (!text || !room || amSpectator()) return;
+      const mentions = members().filter(([, m]) => text.includes("@" + m.name)).map(([uid]) => uid);
+      if (replyTo) mentions.push(replyTo.uid);
+      const id = now().toString(36) + Math.random().toString(36).slice(2, 6);
+      db.update({ [`${path}/chat/${id}`]: { uid: me.uid, name: room.members[me.uid].name, text, mentions, at: now(), reply: replyTo ? { name: replyTo.name, text: replyTo.text } : null } });
+      $("text").value = "";
+      $("mentions").replaceChildren();
+      cancelReply();
+    };
+
+    start();
+  </script>
+</body>
+</html>
