@@ -129,3 +129,30 @@ async function requireUser() {
   location.replace("account.html?next=" + encodeURIComponent(page));
   return new Promise(() => {});
 }
+if (online) {
+  const oldCurrent = auth.current;
+  auth.current = async () => {
+    const user = await oldCurrent();
+    const account = firebase.auth().currentUser;
+    if (user && account.providerData[0].providerId === "google.com")
+      user.username = "g_" + account.uid.slice(0, 10).toLowerCase();
+    return user;
+  };
+  const guest = document.getElementById("guest");
+  if (guest) {
+    const button = el("button", "ghost", "الدخول بحساب قوقل");
+    button.style.marginTop = "10px";
+    button.onclick = async () => {
+      try {
+        const result = await firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider());
+        const me = await loadUser();
+        if (me.profile.name === me.profile.username && result.user.displayName)
+          await db.update({ ["users/" + me.uid + "/name"]: result.user.displayName.slice(0, 20) });
+        location.reload();
+      } catch (e) {
+        toast("ما تم الدخول: " + (e.code || e.message));
+      }
+    };
+    guest.append(button);
+  }
+}
