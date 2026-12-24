@@ -1,3 +1,9 @@
-// الصق إعدادات Firebase مكان null عشان تلعبون من أجهزة مختلفة.
-// وهي null يشتغل وضع التجربة على جوال واحد (كل تبويب حساب).
-const FIREBASE_CONFIG = null;
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBUgMdHcRmpotQluJ03LT_bpUUxvgHTdWE",
+  authDomain: "ababass.firebaseapp.com",
+  databaseURL: "https://ababass-default-rtdb.firebaseio.com",
+  projectId: "ababass",
+  storageBucket: "ababass.firebasestorage.app",
+  messagingSenderId: "930505353626",
+  appId: "1:930505353626:web:02e4ee93ee7aa088477223"
+};
