@@ -20,7 +20,7 @@ async function askAI(prompt) {
 
 function aiError(e) {
   console.error(e);
-  toast("الذكاء الاصطناعي ما رد: " + String(e.message || e).slice(0, 120));
+  alert("الذكاء الاصطناعي ما رد: " + String(e.message || e));
 }
 
 startRound = async function (round) {
